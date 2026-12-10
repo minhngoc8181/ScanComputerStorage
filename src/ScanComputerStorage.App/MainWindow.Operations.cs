@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using ScanComputerStorage.Core;
 
 namespace ScanComputerStorage.App;
@@ -35,7 +36,7 @@ public partial class MainWindow
             StatusText.Text = "Đã dừng thao tác.";
         }
         catch (Exception ex) when (FileSafety.IsFileError(ex) ||
-            ex is ArgumentException or InvalidOperationException or NotSupportedException or System.Text.Json.JsonException or OverflowException)
+            ex is ArgumentException or InvalidOperationException or InvalidDataException or NotSupportedException or System.Text.Json.JsonException or OverflowException)
         {
             StatusText.Text = $"Không hoàn tất. {ex.Message}";
             MessageBox.Show(this, ex.Message, "Không hoàn tất", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -264,7 +265,7 @@ public partial class MainWindow
     {
         var files = SelectedFiles().DistinctBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray();
         var keeper = view == ReviewView.Duplicates ? RetainedCopy(files) : null;
-        if (snapshot is null || files.Length == 0 || files.Length != ReviewGrid.SelectedItems.Count ||
+        if (updatingReview || snapshot is null || files.Length == 0 || files.Length != ReviewGrid.SelectedItems.Count ||
             (view == ReviewView.Duplicates && keeper is null))
             return;
         var currentSnapshot = snapshot;
@@ -368,7 +369,7 @@ public partial class MainWindow
         return (requests, rejected);
     }
 
-    private static SafeHandleHolder LockRetainedCopy(ScannedFile keeper, RecycleRequest request)
+    private static SafeFileHandle LockRetainedCopy(ScannedFile keeper, RecycleRequest request)
     {
         var handle = File.OpenHandle(keeper.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
@@ -376,18 +377,13 @@ public partial class MainWindow
             FileSafety.CheckCurrentFile(keeper);
             if (FileIdentity.Read(keeper.Path) == request.Identity)
                 throw new IOException("Hai đường dẫn là hard link của cùng một tệp; chuyển một tên không giải phóng bản sao.");
-            return new SafeHandleHolder(handle);
+            return handle;
         }
         catch
         {
             handle.Dispose();
             throw;
         }
-    }
-
-    private sealed class SafeHandleHolder(SafeHandle handle) : IDisposable
-    {
-        public void Dispose() => handle.Dispose();
     }
 
     private void Open_Click(object sender, RoutedEventArgs e)

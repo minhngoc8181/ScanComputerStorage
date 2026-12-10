@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using ScanComputerStorage.Core;
 
@@ -8,9 +9,28 @@ namespace ScanComputerStorage.App;
 
 internal readonly record struct FileIdentity(uint Volume, uint High, uint Low)
 {
-    public static FileIdentity Read(string path)
+    public static FileIdentity Read(string path, bool checkProtectedPath = false)
     {
         using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (checkProtectedPath)
+        {
+            var buffer = new StringBuilder(512);
+            var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+            if (length >= buffer.Capacity)
+            {
+                buffer.EnsureCapacity(checked((int)length + 1));
+                length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+            }
+            if (length == 0 || length >= buffer.Capacity)
+                throw new IOException("Không thể xác định đường dẫn thực của tệp.");
+            var resolved = buffer.ToString();
+            if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Windows xác định tệp nằm trên ổ mạng.");
+            if (resolved.StartsWith(@"\\?\", StringComparison.Ordinal))
+                resolved = resolved[4..];
+            if (FileSafety.IsProtectedPath(resolved))
+                throw new IOException("Đường dẫn thực của tệp thuộc vị trí được bảo vệ.");
+        }
         if (!GetFileInformationByHandle(handle, out var info))
             throw new IOException(new Win32Exception().Message);
         return new FileIdentity(info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow);
@@ -19,6 +39,9 @@ internal readonly record struct FileIdentity(uint Volume, uint High, uint Low)
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out HandleInformation information);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct HandleInformation
@@ -34,18 +57,18 @@ internal sealed record RecycleRequest(ScannedFile File, FileIdentity Identity)
     public static RecycleRequest Prepare(ScannedFile file)
     {
         FileSafety.CheckRecyclable(file);
-        return new RecycleRequest(file, FileIdentity.Read(file.Path));
+        return new RecycleRequest(file, FileIdentity.Read(file.Path, checkProtectedPath: true));
     }
 
     public void Revalidate()
     {
         FileSafety.CheckRecyclable(File);
-        if (FileIdentity.Read(File.Path) != Identity)
+        if (FileIdentity.Read(File.Path, checkProtectedPath: true) != Identity)
             throw new IOException("Đường dẫn hiện trỏ đến một tệp khác. Hãy quét lại.");
     }
 }
 
-internal static class RecycleBin
+public static class RecycleBin
 {
     private const uint Silent = 0x0004;
     private const uint NoErrorUi = 0x0400;
@@ -58,11 +81,12 @@ internal static class RecycleBin
     private static readonly Guid FileOperationClass = new("3AD05575-8857-4850-9277-11B85BDB8E09");
     private static readonly Guid ShellItemInterface = new("43826D1E-E718-42EE-BC55-A1E261C37BFE");
 
-    public static void Move(RecycleRequest request, nint owner)
+    internal static void Move(RecycleRequest request, nint owner)
     {
         request.Revalidate();
         var operation = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOperationClass, true)!)!;
-        object? shellItem = null;
+        nint shellItem = 0;
+        nint progressSink = 0;
         try
         {
             var iid = ShellItemInterface;
@@ -70,7 +94,8 @@ internal static class RecycleBin
             operation.SetOwnerWindow(owner);
             operation.SetOperationFlags(Silent | NoErrorUi | NoConnectedElements | WantNukeWarning | RecycleOnDelete | AddUndoRecord);
             var observer = new RecycleObserver(request);
-            operation.DeleteItem(shellItem, observer);
+            progressSink = Marshal.GetComInterfaceForObject(observer, typeof(IFileOperationProgressSink));
+            operation.DeleteItem(shellItem, progressSink);
             operation.PerformOperations();
             operation.GetAnyOperationsAborted(out var aborted);
             if (aborted || !observer.Recycled)
@@ -78,15 +103,16 @@ internal static class RecycleBin
         }
         finally
         {
-            if (shellItem is not null)
-                Marshal.ReleaseComObject(shellItem);
             Marshal.ReleaseComObject(operation);
+            if (progressSink != 0)
+                Marshal.Release(progressSink);
+            if (shellItem != 0)
+                Marshal.Release(shellItem);
         }
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern int SHCreateItemFromParsingName(string path, nint bindContext, ref Guid iid,
-        [MarshalAs(UnmanagedType.Interface)] out object item);
+    private static extern int SHCreateItemFromParsingName(string path, nint bindContext, ref Guid iid, out nint item);
 
     [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IFileOperation
@@ -106,7 +132,7 @@ internal static class RecycleBin
         void MoveItems(nint items, nint destination);
         void CopyItem(nint item, nint destination, nint name, nint sink);
         void CopyItems(nint items, nint destination);
-        void DeleteItem([MarshalAs(UnmanagedType.Interface)] object item, IFileOperationProgressSink sink);
+        void DeleteItem(nint shellItem, nint sink);
         void DeleteItems(nint items);
         void NewItem(nint destination, uint attributes, nint name, nint template, nint sink);
         void PerformOperations();
@@ -114,7 +140,7 @@ internal static class RecycleBin
     }
 
     [ComVisible(true), Guid("04B0F1A7-9490-44BC-96E1-4296A31252E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileOperationProgressSink
+    public interface IFileOperationProgressSink
     {
         [PreserveSig] int StartOperations();
         [PreserveSig] int FinishOperations(int result);

@@ -50,7 +50,7 @@ public static class FileSafety
         (file.Attributes & (FileAttributes.System | FileAttributes.ReparsePoint | UnavailableContent)) != 0 ||
         IsProtectedPath(file.Path);
 
-    private static bool IsProtectedPath(string path)
+    public static bool IsProtectedPath(string path)
     {
         if (ProtectedLocations.Any(location =>
             Path.GetRelativePath(location, path) is var relative &&

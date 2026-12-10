@@ -1,0 +1,8 @@
+# Khảo sát cách xử lý khi ổ đĩa đầy
+
+1. **Dọn các mục do Windows quản lý.** *Storage Sense* xử lý tệp tạm và Thùng rác theo cài đặt. *Cleanup recommendations* cho xem nhóm dung lượng để duyệt. Ứng dụng có nút mở cài đặt dung lượng Windows. [Microsoft Support về giải phóng dung lượng](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/free-up-drive-space-in-windows) · [Microsoft Support về Storage Sense](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/manage-drive-space-with-storage-sense)
+2. **Tìm nơi đang chiếm chỗ.** WizTree cung cấp cây, bộ lọc kích thước và ngày sửa, đồng thời tách kích thước logic khỏi dung lượng phân bổ. Dự án áp dụng cây có tổng dung lượng, bảng tệp có bộ lọc, bảng xếp hạng thư mục và CSV. [Hướng dẫn WizTree](https://diskanalyzer.com/guide)
+3. **Thu hẹp tập tệp giống nhau trước khi đọc toàn bộ.** FDUPES dùng kích thước và chữ ký để tìm ứng viên, rồi đối chiếu nội dung. Dự án đọc đầu, giữa và cuối trước để giảm I/O, sau đó xác minh toàn tệp theo yêu cầu. [Mã nguồn FDUPES](https://github.com/adrianlopezroche/fdupes/blob/master/fdupes.c)
+4. **Dùng độ cũ như một tín hiệu.** NTFS có thể điều chỉnh việc cập nhật ngày mở gần nhất. Do đó ứng dụng cho chọn ngày mở, ngày sửa hoặc cả hai và đưa kết quả vào diện xem xét. [Microsoft Learn về thiết lập Last Access](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-behavior)
+
+Quy trình phù hợp là mở góc nhìn thư mục lớn để khoanh phạm vi, xem tệp lớn và mốc thời gian, rồi kiểm tra các bản trùng. Đưa từng tệp đã chọn vào Thùng rác và dọn Thùng rác sau khi đã chắc chắn về các mục trong đó.

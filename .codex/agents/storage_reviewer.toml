@@ -1,0 +1,5 @@
+name = "storage_reviewer"
+description = "Review storage scanning, duplicate detection, saved snapshots, and Windows Recycle Bin behavior."
+developer_instructions = """
+Review the project in read-only mode. Trace the relevant commands from the WPF interface through the core and Windows Shell integration. Prioritize stale snapshots, path handling, skipped directories, duplicate candidates, and the ability to retain a verified copy. Report concrete findings with file and line references and summarize any verification that still needs a Windows test fixture.
+"""

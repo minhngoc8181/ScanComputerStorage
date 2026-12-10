@@ -1,11 +1,8 @@
-using System.Collections;
 using System.ComponentModel;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Threading;
 using ScanComputerStorage.Core;
 
@@ -26,6 +23,7 @@ public partial class MainWindow : Window
     private bool ready;
     private bool settingControls;
     private bool replacingTree;
+    private bool updatingReview;
     private bool imported;
     private bool editedSnapshot;
     private (bool Enabled, long Min, long Max)? treeBounds;
@@ -84,6 +82,7 @@ public partial class MainWindow : Window
         RecursiveBox.Visibility = view == ReviewView.Explorer ? Visibility.Visible : Visibility.Collapsed;
         ExtensionFilter.Visibility = AgeFilter.Visibility = DateFilter.Visibility = folderView
             ? Visibility.Hidden : Visibility.Visible;
+        ModifiedColumn.Visibility = AccessedColumn.Visibility = folderView ? Visibility.Collapsed : Visibility.Visible;
         if (!duplicateView)
             ApplyFields(filters.GetValueOrDefault(view, FilterFields.Empty));
         settingControls = false;
@@ -133,6 +132,8 @@ public partial class MainWindow : Window
             ShowDuplicateRows();
             return;
         }
+        updatingReview = snapshot is not null;
+        UpdateControls();
         if (immediate)
             RefreshReview();
         else
@@ -185,7 +186,7 @@ public partial class MainWindow : Window
         var target = scope;
         var root = snapshot.Root;
         var activeView = view;
-        var bounds = (TreeFilterBox.IsChecked == true, minimum, maximum);
+        var bounds = TreeFilterBox.IsChecked == true ? (true, minimum, maximum) : (false, 0L, long.MaxValue);
         var rebuild = treeBounds != bounds;
         var cancellation = new CancellationTokenSource();
         reviewCancellation = cancellation;
@@ -197,7 +198,7 @@ public partial class MainWindow : Window
                 try
                 {
                     var visible = rebuild && bounds.Item1
-                        ? FilterTree(root, filter, cancellation.Token)
+                        ? FilterTree(root, target, filter, cancellation.Token)
                         : null;
                     var rows = BuildRows(target, activeView, filter, fields.Recursive, cancellation.Token);
                     return (visible, rows);
@@ -228,20 +229,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private static HashSet<ScannedFolder> FilterTree(ScannedFolder root, ReviewFilter filter, CancellationToken token)
+    private static HashSet<ScannedFolder> FilterTree(ScannedFolder root, ScannedFolder active, ReviewFilter filter, CancellationToken token)
     {
         var included = new HashSet<ScannedFolder> { root };
+        IncludeBranch(active);
         foreach (var folder in root.DescendantsAndSelf())
         {
             token.ThrowIfCancellationRequested();
             if (filter.MatchesSize(folder.Bytes))
-            {
-                for (ScannedFolder? ancestor = folder; ancestor is not null && included.Add(ancestor); ancestor = ancestor.Parent)
-                {
-                }
-            }
+                IncludeBranch(folder);
         }
         return included;
+
+        void IncludeBranch(ScannedFolder folder)
+        {
+            for (ScannedFolder? ancestor = folder; ancestor is not null && included.Add(ancestor); ancestor = ancestor.Parent)
+            {
+            }
+        }
     }
 
     private static ReviewRow[] BuildRows(ScannedFolder folder, ReviewView activeView, ReviewFilter filter,
@@ -278,6 +283,7 @@ public partial class MainWindow : Window
 
     private void SetRows(IEnumerable<ReviewRow> rows, string emptyMessage)
     {
+        updatingReview = false;
         ReviewGrid.Items.SortDescriptions.Clear();
         foreach (var column in ReviewGrid.Columns)
             column.SortDirection = null;
@@ -325,6 +331,7 @@ public partial class MainWindow : Window
         {
             scope = folder;
             InvalidateDuplicates();
+            SetRows([], "Đang mở thư mục…");
         }
         SetTreeSelection(folder);
         UpdateControls();
@@ -392,7 +399,7 @@ public partial class MainWindow : Window
         IssuesButton.IsEnabled = idle && (snapshot?.IssueCount > 0 || (view == ReviewView.Duplicates && duplicates?.IssueCount > 0));
         var issueCount = (snapshot?.IssueCount ?? 0) + (view == ReviewView.Duplicates ? duplicates?.IssueCount ?? 0 : 0);
         IssuesButton.Content = issueCount > 0 ? $"Mục bỏ qua: {issueCount:N0}" : "Chi tiết quét";
-        CsvButton.IsEnabled = idle && ReviewGrid.Items.Count > 0;
+        CsvButton.IsEnabled = idle && !updatingReview && ReviewGrid.Items.Count > 0;
         ScopeText.Text = scope is null ? "" : $"{scope.Path}   ·   {ReviewText.Size(scope.Bytes)}" +
             (scope.IsPartial ? " *" : "") + (imported ? $"   ·   JSON {ReviewText.Date(snapshot!.CapturedAtUtc)}" : "");
 
@@ -400,7 +407,7 @@ public partial class MainWindow : Window
         var oneRow = ReviewGrid.SelectedItems.Count == 1;
         OpenButton.IsEnabled = RevealButton.IsEnabled = idle && oneRow;
         RescanFolderButton.IsEnabled = idle && scope is not null;
-        RecycleButton.IsEnabled = idle && files.Length > 0 && files.Length == ReviewGrid.SelectedItems.Count &&
+        RecycleButton.IsEnabled = idle && !updatingReview && files.Length > 0 && files.Length == ReviewGrid.SelectedItems.Count &&
             (view != ReviewView.Duplicates || RetainedCopy(files) is not null);
         RecycleButton.ToolTip = view == ReviewView.Duplicates
             ? "Cần xác minh toàn bộ nhóm và chừa lại ít nhất một bản." : "Chọn từng tệp để xem lại trước khi chuyển.";
