@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ScanComputerStorage.App/ScanComputerStorage.App.csproj" />
+    <Project Path="src/ScanComputerStorage.Core/ScanComputerStorage.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ScanComputerStorage.Core.Tests/ScanComputerStorage.Core.Tests.csproj" />
+  </Folder>
+</Solution>
