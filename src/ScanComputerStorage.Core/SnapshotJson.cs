@@ -4,10 +4,10 @@ namespace ScanComputerStorage.Core;
 
 public static class SnapshotJson
 {
-    private const int Version = 1;
+    private const int Version = 2;
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
-    private sealed record FolderData(string RelativePath, bool IsPartial);
+    private sealed record FolderData(string RelativePath, bool IsPartial, DateTime? ModifiedUtc);
     private sealed record FileData(string RelativePath, long Bytes, DateTime ModifiedUtc, DateTime AccessedUtc,
         DateTime CreatedUtc, FileAttributes Attributes);
     private sealed record SnapshotData(int SchemaVersion, string Root, DateTime CapturedAtUtc,
@@ -21,7 +21,7 @@ public static class SnapshotJson
         foreach (var folder in snapshot.Root.DescendantsAndSelf())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            folders.Add(new FolderData(Path.GetRelativePath(rootPath, folder.Path), folder.IsPartial));
+            folders.Add(new FolderData(Path.GetRelativePath(rootPath, folder.Path), folder.IsPartial, folder.OwnModifiedUtc));
             foreach (var file in folder.Files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -60,7 +60,7 @@ public static class SnapshotJson
             64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var data = await JsonSerializer.DeserializeAsync<SnapshotData>(stream, Options, cancellationToken)
             .ConfigureAwait(false);
-        if (data is null || data.SchemaVersion != Version)
+        if (data is null || data.SchemaVersion is not (1 or Version))
             throw new InvalidDataException("Phiên bản bản quét JSON không được hỗ trợ.");
         if (string.IsNullOrWhiteSpace(data.Root) || !Path.IsPathFullyQualified(data.Root) ||
             data.Folders is not { Length: > 0 } || data.Files is null || data.Issues is null ||
@@ -81,13 +81,13 @@ public static class SnapshotJson
         foreach (var entry in data.Folders)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (entry is null)
+            if (entry is null || entry.ModifiedUtc is { Kind: not DateTimeKind.Utc })
                 throw new InvalidDataException("Bản quét có thư mục không hợp lệ.");
             var fullPath = entry.RelativePath == "." ? rootPath : Resolve(rootPath, entry.RelativePath);
             ScannedFolder? parent = null;
             if (fullPath != rootPath && !folders.TryGetValue(Path.GetDirectoryName(fullPath)!, out parent))
                 throw new InvalidDataException("Bản quét thiếu thư mục cha.");
-            var folder = new ScannedFolder(fullPath, parent) { IsPartial = entry.IsPartial };
+            var folder = new ScannedFolder(fullPath, parent, entry.ModifiedUtc) { IsPartial = entry.IsPartial };
             if (!folders.TryAdd(fullPath, folder))
                 throw new InvalidDataException("Bản quét lặp đường dẫn thư mục.");
             parent?.Add(folder);

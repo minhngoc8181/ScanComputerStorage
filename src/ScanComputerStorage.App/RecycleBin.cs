@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
 using ScanComputerStorage.Core;
 
@@ -9,39 +8,43 @@ namespace ScanComputerStorage.App;
 
 internal readonly record struct FileIdentity(uint Volume, uint High, uint Low)
 {
-    public static FileIdentity Read(string path, bool checkProtectedPath = false)
+    public static FileIdentity Read(string path, bool checkProtectedPath = false, PreferredFolders? preferred = null)
+        => Read(path, out _, checkProtectedPath, preferred);
+
+    public static FileIdentity Read(string path, out uint linkCount, bool checkProtectedPath = false, PreferredFolders? preferred = null)
     {
         using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         if (checkProtectedPath)
         {
-            var buffer = new StringBuilder(512);
-            var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
-            if (length >= buffer.Capacity)
-            {
-                buffer.EnsureCapacity(checked((int)length + 1));
-                length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
-            }
-            if (length == 0 || length >= buffer.Capacity)
-                throw new IOException("Không thể xác định đường dẫn thực của tệp.");
-            var resolved = buffer.ToString();
-            if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            var resolved = WindowsPath.Resolve(handle);
+            if (resolved.StartsWith(@"\\", StringComparison.Ordinal))
                 throw new IOException("Windows xác định tệp nằm trên ổ mạng.");
-            if (resolved.StartsWith(@"\\?\", StringComparison.Ordinal))
-                resolved = resolved[4..];
             if (FileSafety.IsProtectedPath(resolved))
                 throw new IOException("Đường dẫn thực của tệp thuộc vị trí được bảo vệ.");
+            if (preferred?.Contains(resolved) == true)
+                throw new IOException("Tệp thuộc thư mục ưu tiên giữ.");
         }
+        return ReadHandle(handle, out linkCount);
+    }
+
+    public static FileIdentity ReadWithPath(string path, out uint linkCount, out string resolvedPath)
+    {
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        resolvedPath = WindowsPath.Resolve(handle);
+        return ReadHandle(handle, out linkCount);
+    }
+
+    private static FileIdentity ReadHandle(SafeFileHandle handle, out uint linkCount)
+    {
         if (!GetFileInformationByHandle(handle, out var info))
             throw new IOException(new Win32Exception().Message);
+        linkCount = info.NumberOfLinks;
         return new FileIdentity(info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow);
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out HandleInformation information);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct HandleInformation
@@ -52,18 +55,20 @@ internal readonly record struct FileIdentity(uint Volume, uint High, uint Low)
     }
 }
 
-internal sealed record RecycleRequest(ScannedFile File, FileIdentity Identity)
+internal sealed record RecycleRequest(ScannedFile File, FileIdentity Identity, PreferredFolders Preferred)
 {
-    public static RecycleRequest Prepare(ScannedFile file)
+    public static RecycleRequest Prepare(ScannedFile file, PreferredFolders preferred)
     {
+        if (preferred.Contains(file.Path))
+            throw new IOException("Tệp thuộc thư mục ưu tiên giữ.");
         FileSafety.CheckRecyclable(file);
-        return new RecycleRequest(file, FileIdentity.Read(file.Path, checkProtectedPath: true));
+        return new RecycleRequest(file, FileIdentity.Read(file.Path, checkProtectedPath: true, preferred: preferred), preferred);
     }
 
     public void Revalidate()
     {
         FileSafety.CheckRecyclable(File);
-        if (FileIdentity.Read(File.Path, checkProtectedPath: true) != Identity)
+        if (FileIdentity.Read(File.Path, checkProtectedPath: true, preferred: Preferred) != Identity)
             throw new IOException("Đường dẫn hiện trỏ đến một tệp khác. Hãy quét lại.");
     }
 }

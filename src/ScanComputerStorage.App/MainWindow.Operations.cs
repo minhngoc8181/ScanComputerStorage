@@ -138,6 +138,65 @@ public partial class MainWindow
             await ExportSnapshot(dialog.FileName);
     }
 
+    private void PreferredFolders_Click(object sender, RoutedEventArgs e)
+    {
+        ReloadPreferredFolders();
+        var currentFolder = ReviewGrid.SelectedItems.Count == 1 && ReviewGrid.SelectedItem is ReviewRow { Folder: { } selected }
+            ? selected.Path : scope?.Path;
+        var dialog = new PreferredFoldersWindow(cleanupQueue.PreferredFolders, currentFolder,
+            preferredSettings, preferredLoadError) { Owner = this };
+        if (dialog.ShowDialog() != true)
+            return;
+        preferredLoadError = null;
+        var removed = ApplyPreferredFolders(dialog.SavedFolders);
+        StatusText.Text = removed > 0
+            ? $"Đã lưu ưu tiên và bỏ {removed:N0} tệp được giữ khỏi review."
+            : $"Đã lưu {dialog.SavedFolders.Paths.Count:N0} thư mục ưu tiên.";
+    }
+
+    private bool ReloadPreferredFolders(bool showError = false)
+    {
+        try
+        {
+            var saved = preferredSettings.Load();
+            preferredLoadError = null;
+            var removed = ApplyPreferredFolders(saved);
+            if (removed > 0)
+                StatusText.Text = $"Đã bỏ {removed:N0} tệp thuộc thư mục ưu tiên khỏi review.";
+            return true;
+        }
+        catch (Exception ex) when (FileSafety.IsFileError(ex) ||
+            ex is ArgumentException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            preferredLoadError = $"Không đọc được thư mục ưu tiên. {ex.Message}";
+            StatusText.Text = preferredLoadError;
+            UpdateControls();
+            if (showError)
+                MessageBox.Show(this, $"{preferredLoadError}\nMở Thư mục ưu tiên và lưu lại danh sách để tiếp tục.",
+                    "Thư mục ưu tiên giữ", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+
+    private int ApplyPreferredFolders(PreferredFolders folders)
+    {
+        var removed = 0;
+        if (!folders.Paths.SequenceEqual(cleanupQueue.PreferredFolders.Paths, StringComparer.OrdinalIgnoreCase))
+        {
+            removed = cleanupQueue.SetPreferredFolders(folders);
+            foreach (var path in cleanupFailures.Keys.Where(folders.Contains).ToArray())
+                cleanupFailures.Remove(path);
+            if (snapshot is not null)
+            {
+                treeBounds = null;
+                ReplaceTree(null);
+                QueueReview(immediate: true);
+            }
+        }
+        UpdateControls();
+        return removed;
+    }
+
     private Task ExportSnapshot(string path)
     {
         var result = snapshot!;
@@ -256,52 +315,85 @@ public partial class MainWindow
             DuplicateMode.Sampled => "Khớp mẫu đầu, giữa và cuối. Dùng “Tìm và xác minh” để kiểm tra toàn bộ nội dung.",
             _ => "Tìm trong thư mục đang chọn và các thư mục con. Mẫu đọc tối đa 192 KiB mỗi tệp cùng kích thước."
         };
-        SetRows(selected?.Files.Select(file => new ReviewRow(null, file)).ToArray() ?? [],
+        var preferred = cleanupQueue.PreferredFolders;
+        SetRows(selected?.Files.Select(file => new ReviewRow(null, file, preferred)).ToArray() ?? [],
             snapshot is null ? "Quét hoặc nhập bản quét để tìm tệp trùng."
             : duplicates is null ? "Chọn cách tìm tệp trùng." : "Không có nhóm tệp phù hợp.");
     }
 
-    private async void Recycle_Click(object sender, RoutedEventArgs e)
+    private async void DuplicateDetails_Click(object sender, RoutedEventArgs e)
+    {
+        if (duplicates is not { } result || !ReloadPreferredFolders(showError: true))
+            return;
+        var selected = (DuplicateGroups.SelectedItem as GroupChoice)?.Group;
+        var dialog = new DuplicateReviewWindow(result, selected, cleanupQueue, RevealPath, ReplaceDuplicateGroup) { Owner = this };
+        dialog.ShowDialog();
+        UpdateControls();
+        if (dialog.OpenReviewRequested)
+            await ShowCleanupReview();
+    }
+
+    private void ReplaceDuplicateGroup(DuplicateGroup oldGroup, DuplicateResult verified)
+    {
+        if (duplicates is not { } current || !current.Groups.Contains(oldGroup))
+            return;
+        var groups = current.Groups.SelectMany(group => group == oldGroup ? verified.Groups : [group])
+            .OrderByDescending(group => group.ExtraLogicalBytes).ToArray();
+        duplicates = new DuplicateResult(groups, current.Issues.Concat(verified.Issues).Take(500).ToArray(),
+            current.IssueCount + verified.IssueCount, current.SampledBytes + verified.SampledBytes,
+            current.FullHashedBytes + verified.FullHashedBytes);
+        DuplicateGroups.ItemsSource = groups.Select((group, index) => new GroupChoice(group, index + 1)).ToArray();
+        DuplicateGroups.SelectedIndex = Array.IndexOf(groups, verified.Groups.FirstOrDefault() ?? groups.FirstOrDefault());
+        ShowDuplicateRows();
+    }
+
+    private void QueueFiles_Click(object sender, RoutedEventArgs e)
     {
         var files = SelectedFiles().DistinctBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray();
-        var keeper = view == ReviewView.Duplicates ? RetainedCopy(files) : null;
-        if (updatingReview || snapshot is null || files.Length == 0 || files.Length != ReviewGrid.SelectedItems.Count ||
+        var queueable = files.Where(IsQueueable).ToArray();
+        var keeper = view == ReviewView.Duplicates ? RetainedCopy(queueable) : null;
+        if (updatingReview || snapshot is null || queueable.Length == 0 || files.Length != ReviewGrid.SelectedItems.Count ||
             (view == ReviewView.Duplicates && keeper is null))
             return;
-        var currentSnapshot = snapshot;
-        await RunOperation("Đang đối chiếu với tệp hiện tại…", async token =>
+
+        var count = queueable.Count(file => cleanupQueue.TryAdd(new CleanupCandidate(file, keeper,
+            keeper is null ? "Đã chọn khi duyệt" : "Trùng SHA-256 toàn tệp")));
+        StatusText.Text = $"Đã thêm {count:N0}/{files.Length:N0} tệp vào review." +
+            (count < files.Length ? " Một số mục đã có trong danh sách, được giữ lại hoặc được bảo vệ." : "");
+        UpdateControls();
+    }
+
+    private async void ReviewQueue_Click(object sender, RoutedEventArgs e) => await ShowCleanupReview();
+
+    private async Task ShowCleanupReview()
+    {
+        if (!ReloadPreferredFolders(showError: true))
+            return;
+        var dialog = new CleanupReviewWindow(cleanupQueue, cleanupFailures, RevealPath) { Owner = this };
+        var confirmed = dialog.ShowDialog() == true;
+        UpdateControls();
+        if (confirmed && ReloadPreferredFolders(showError: true))
+            await RecycleReviewedFiles();
+    }
+
+    private Task RecycleReviewedFiles()
+    {
+        if (snapshot is not { } currentSnapshot || cleanupQueue.Items.Count == 0)
+            return Task.CompletedTask;
+        var candidates = cleanupQueue.Items.ToArray();
+        var preferred = cleanupQueue.PreferredFolders;
+        return RunOperation("Đang đối chiếu các tệp đã xác nhận với ổ đĩa…", async token =>
         {
-            var (requests, rejected) = await Task.Run(() => CheckSelectedFiles(files, token), token);
+            var (requests, rejected) = await Task.Run(() => CheckSelectedFiles(candidates, preferred, token), token);
             token.ThrowIfCancellationRequested();
-            if (requests.Count == 0)
-            {
-                StatusText.Text = "Không có tệp đủ điều kiện chuyển.";
-                ShowDetails("Kiểm tra lại tệp", "Hãy quét vùng chọn để cập nhật tệp đã đổi hoặc biến mất.", rejected);
-                return;
-            }
-
-            var summary = $"{requests.Count:N0} tệp · {ReviewText.Size(requests.Sum(request => request.File.Bytes))}. " +
-                "Có thể khôi phục từ Thùng rác khi tệp còn ở đó. Dung lượng trống chỉ tăng sau khi dọn Thùng rác.";
-            if (keeper is not null)
-                summary += $"\nBản giữ lại: {keeper.Path}";
-            if (rejected.Count > 0)
-                summary += $"\nBỏ qua {rejected.Count:N0} tệp không vượt qua kiểm tra.";
-            if (!ShowDetails("Xác nhận chuyển vào Thùng rác", summary,
-                requests.Select(request => $"{ReviewText.Size(request.File.Bytes)}   {request.File.Path}")
-                    .Concat(rejected.Select(reason => $"Bỏ qua · {reason}")), confirm: true))
-            {
-                StatusText.Text = "Đã hủy xác nhận.";
-                return;
-            }
-
             var owner = new WindowInteropHelper(this).Handle;
             var moved = new List<ScannedFile>();
-            var failed = new List<string>(rejected);
-            foreach (var request in requests)
+            var attempted = 0;
+            foreach (var (request, keeper) in requests)
             {
                 if (token.IsCancellationRequested)
                     break;
-                StatusText.Text = $"Đang chuyển {moved.Count + 1:N0}/{requests.Count:N0} · {request.File.Path}";
+                StatusText.Text = $"Đang xử lý {++attempted:N0}/{requests.Count:N0} · {request.File.Path}";
                 await Dispatcher.Yield(DispatcherPriority.Background);
                 if (token.IsCancellationRequested)
                     break;
@@ -321,15 +413,21 @@ public partial class MainWindow
                 }
                 catch (Exception ex) when (FileSafety.IsFileError(ex) || ex is COMException or ArgumentException or InvalidOperationException)
                 {
-                    failed.Add($"{request.File.Path} · {ex.Message}");
+                    rejected[request.File.Path] = ex.Message;
                 }
             }
             if (moved.Count > 0)
             {
+                var directoryWrites = await Task.Run(() => ReadChangedDirectories(moved));
                 await reviewGate.WaitAsync();
                 try
                 {
-                    currentSnapshot.RemoveFiles(moved);
+                    currentSnapshot.RemoveFiles(moved, directoryWrites);
+                    foreach (var file in moved)
+                    {
+                        cleanupQueue.Remove(file.Path);
+                        cleanupFailures.Remove(file.Path);
+                    }
                     editedSnapshot = true;
                     InvalidateDuplicates();
                     treeBounds = null;
@@ -341,29 +439,48 @@ public partial class MainWindow
                     reviewGate.Release();
                 }
             }
+            foreach (var (path, reason) in rejected)
+                cleanupFailures[path] = reason;
             StatusText.Text = $"Đã chuyển {moved.Count:N0} tệp vào Thùng rác" +
-                (failed.Count > 0 ? $" · {failed.Count:N0} mục bỏ qua" : "") +
+                (rejected.Count > 0 ? $" · {rejected.Count:N0} mục bỏ qua" : "") +
                 (token.IsCancellationRequested ? " · đã dừng" : "");
-            if (failed.Count > 0)
-                ShowDetails("Các tệp đã bỏ qua", StatusText.Text, failed);
+            if (rejected.Count > 0)
+                ShowDetails("Các tệp đã bỏ qua", StatusText.Text, rejected.Select(item => $"{item.Key} · {item.Value}"));
         }, refresh: true);
     }
 
-    private static (List<RecycleRequest> Requests, List<string> Rejected) CheckSelectedFiles(
-        IEnumerable<ScannedFile> files, CancellationToken token)
+    private static Dictionary<string, DateTime> ReadChangedDirectories(IEnumerable<ScannedFile> files)
     {
-        var requests = new List<RecycleRequest>();
-        var rejected = new List<string>();
-        foreach (var file in files)
+        var timestamps = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var path in files.Select(file => Path.GetDirectoryName(file.Path)).OfType<string>().Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                FileSafety.CheckDirectoryPath(path);
+                timestamps[path] = Directory.GetLastWriteTimeUtc(path);
+            }
+            catch (Exception ex) when (FileSafety.IsFileError(ex))
+            {
+            }
+        }
+        return timestamps;
+    }
+
+    private static (List<(RecycleRequest Request, ScannedFile? Keeper)> Requests, Dictionary<string, string> Rejected)
+        CheckSelectedFiles(IEnumerable<CleanupCandidate> candidates, PreferredFolders preferred, CancellationToken token)
+    {
+        var requests = new List<(RecycleRequest, ScannedFile?)>();
+        var rejected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
             try
             {
-                requests.Add(RecycleRequest.Prepare(file));
+                requests.Add((RecycleRequest.Prepare(candidate.File, preferred), candidate.RetainedCopy));
             }
             catch (Exception ex) when (FileSafety.IsFileError(ex) || ex is ArgumentException)
             {
-                rejected.Add($"{file.Path} · {ex.Message}");
+                rejected[candidate.File.Path] = ex.Message;
             }
         }
         return (requests, rejected);
@@ -371,12 +488,15 @@ public partial class MainWindow
 
     private static SafeFileHandle LockRetainedCopy(ScannedFile keeper, RecycleRequest request)
     {
+        FileSafety.CheckCurrentFile(keeper);
         var handle = File.OpenHandle(keeper.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
             FileSafety.CheckCurrentFile(keeper);
-            if (FileIdentity.Read(keeper.Path) == request.Identity)
-                throw new IOException("Hai đường dẫn là hard link của cùng một tệp; chuyển một tên không giải phóng bản sao.");
+            var id = FileIdentity.Read(request.File.Path, out var links, checkProtectedPath: true);
+            if (links > 1 || FileIdentity.Read(keeper.Path) == id)
+                throw new IOException("Tệp là hard link. Chuyển một tên của nó không giải phóng một bản sao.");
+            DuplicateFileSafety.CheckDataStreams(request.File.Path);
             return handle;
         }
         catch
@@ -404,8 +524,11 @@ public partial class MainWindow
     {
         if (ReviewGrid.SelectedItem is not ReviewRow row)
             return;
-        Launch(() => new ProcessStartInfo("explorer.exe", $"/select,\"{row.Path}\"") { UseShellExecute = true });
+        RevealPath(row.Path);
     }
+
+    private void RevealPath(string path) =>
+        Launch(() => new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
 
     private void WindowsStorage_Click(object sender, RoutedEventArgs e) =>
         Launch(() => new ProcessStartInfo("ms-settings:storagesense") { UseShellExecute = true });
@@ -439,7 +562,7 @@ public partial class MainWindow
             entries);
     }
 
-    private bool ShowDetails(string title, string summary, IEnumerable<string> entries, bool confirm = false)
+    private void ShowDetails(string title, string summary, IEnumerable<string> entries)
     {
         var dialog = new Window
         {
@@ -454,15 +577,9 @@ public partial class MainWindow
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(buttons, Dock.Bottom);
         layout.Children.Add(buttons);
-        if (confirm)
-        {
-            var accept = new Button { Content = "Chuyển các tệp đã kiểm tra", Padding = new Thickness(12, 6, 12, 6) };
-            accept.Click += (_, _) => dialog.DialogResult = true;
-            buttons.Children.Add(accept);
-        }
         var dismiss = new Button
         {
-            Content = confirm ? "Hủy" : "Đóng", IsCancel = true, IsDefault = !confirm,
+            Content = "Đóng", IsCancel = true, IsDefault = true,
             Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(8, 0, 0, 0)
         };
         buttons.Children.Add(dismiss);
@@ -471,6 +588,6 @@ public partial class MainWindow
         layout.Children.Add(list);
         dialog.Content = layout;
         dialog.Loaded += (_, _) => dismiss.Focus();
-        return dialog.ShowDialog() == true;
+        dialog.ShowDialog();
     }
 }

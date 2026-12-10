@@ -5,18 +5,22 @@ using ScanComputerStorage.Core;
 
 namespace ScanComputerStorage.App;
 
-internal sealed class FolderNode(ScannedFolder folder, HashSet<ScannedFolder>? visible) : INotifyPropertyChanged
+internal sealed class FolderNode(ScannedFolder folder, HashSet<ScannedFolder>? visible, PreferredFolders preferred) : INotifyPropertyChanged
 {
     private IReadOnlyList<FolderNode>? children;
     private bool isSelected;
     private bool isExpanded;
     public ScannedFolder Folder { get; } = folder;
     public string SizeLabel => ReviewText.Size(Folder.Bytes) + (Folder.IsPartial ? " *" : "");
+    public string PreferredLabel => preferred.Contains(Folder.Path) ? "giữ" : "";
+    public string ToolTip => $"{Folder.Path}\nSửa gần nhất trong cây: {ReviewText.Date(Folder.LatestModifiedUtc)}" +
+        (Folder.LatestModifiedPath is { } source ? $"\nMục sửa gần nhất: {source}" : "") +
+        (preferred.Contains(Folder.Path) ? "\nThư mục ưu tiên giữ" : "");
     public IReadOnlyList<FolderNode> Children => children ??= Folder.Folders
         .Where(item => visible is null || visible.Contains(item))
         .OrderByDescending(item => item.Bytes)
         .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-        .Select(item => new FolderNode(item, visible)).ToArray();
+        .Select(item => new FolderNode(item, visible, preferred)).ToArray();
 
     public bool IsSelected
     {
@@ -41,24 +45,28 @@ internal sealed class FolderNode(ScannedFolder folder, HashSet<ScannedFolder>? v
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-internal sealed record ReviewRow(ScannedFolder? Folder, ScannedFile? File)
+internal sealed record ReviewRow(ScannedFolder? Folder, ScannedFile? File, PreferredFolders Preferred)
 {
     public string Name => Folder?.Name ?? File!.Name;
     public string Path => Folder?.Path ?? File!.Path;
     public long Bytes => Folder?.Bytes ?? File!.Bytes;
     public string SizeLabel => ReviewText.Size(Bytes) + (Folder?.IsPartial == true ? " *" : "");
-    public DateTime? ModifiedUtc => File?.ModifiedUtc;
+    public DateTime? ModifiedUtc => Folder?.LatestModifiedUtc ?? File?.ModifiedUtc;
+    public string? ModifiedSource => Folder?.LatestModifiedPath ?? File?.Path;
     public DateTime? AccessedUtc => File?.AccessedUtc;
     public string ModifiedLabel => ReviewText.Date(ModifiedUtc);
     public string AccessedLabel => ReviewText.Date(AccessedUtc);
     public string Detail => Folder is { } folder
-        ? $"{folder.FileCount:N0} tệp{(folder.IsPartial ? " · thiếu dữ liệu" : "")}"
-        : FileSafety.IsProtected(File!) ? "Được bảo vệ" : File!.Extension;
+        ? $"{(Preferred.Contains(Path) ? "Ưu tiên giữ · " : "")}{folder.FileCount:N0} tệp{(folder.IsPartial ? " · thiếu dữ liệu" : "")}"
+        : Preferred.Contains(Path) ? "Ưu tiên giữ" : FileSafety.IsProtected(File!) ? "Được bảo vệ" : File!.Extension;
 }
 
 internal sealed record GroupChoice(DuplicateGroup Group, int Number)
 {
     public string Label => $"{Number}. {Group.Files.Count} tệp × {ReviewText.Size(Group.BytesPerFile)}";
+    public string State => Group.Mode == DuplicateMode.Verified ? "Đã xác minh toàn tệp" : "Khớp mẫu";
+    public string ExampleName => Group.Files[0].Name;
+    public string ExamplePath => Group.Files[0].Path;
 }
 
 internal enum ReviewView { Explorer, LargeFiles, LargeFolders, Duplicates }
@@ -67,10 +75,10 @@ internal static class ReviewText
 {
     internal const long MiB = 1024 * 1024;
 
-    public static string Size(long bytes)
+    public static string Size(decimal bytes)
     {
         string[] units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-        double size = bytes;
+        var size = bytes;
         var unit = 0;
         while (size >= 1024 && unit < units.Length - 1)
         {

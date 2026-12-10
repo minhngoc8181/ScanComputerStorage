@@ -1,0 +1,74 @@
+<Window x:Class="ScanComputerStorage.App.DuplicateReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Chi tiết tệp trùng" Width="1140" Height="650" MinWidth="780" MinHeight="430"
+        WindowStartupLocation="CenterOwner" Background="#F2F5F9" FontFamily="Segoe UI" FontSize="13"
+        ShowInTaskbar="False" Closing="Window_Closing">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,12">
+            <TextBlock Text="Nhóm tệp trùng" FontSize="22" FontWeight="SemiBold" Foreground="#13283D"/>
+            <TextBlock x:Name="ScanSummary" Foreground="#536779" TextWrapping="Wrap"/>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="240"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <ListBox x:Name="Groups" SelectionChanged="Groups_SelectionChanged" AutomationProperties.Name="Nhóm tệp trùng"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizing="True">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="4,5" ToolTip="{Binding ExamplePath}">
+                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding ExampleName}" TextTrimming="CharacterEllipsis" Foreground="#536779"/>
+                            <TextBlock Text="{Binding State}" FontSize="11" Foreground="#087E70"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock x:Name="GroupSummary" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                <TextBox x:Name="Fingerprint" Grid.Row="1" IsReadOnly="True" BorderBrush="#DAE3EB" Padding="5"
+                         HorizontalScrollBarVisibility="Auto" FontFamily="Consolas" Margin="0,0,0,6"
+                         AutomationProperties.Name="Dấu vân tay SHA-256 của nhóm"/>
+                <DataGrid x:Name="FilesGrid" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                          SelectionMode="Extended" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                          SelectionChanged="FilesGrid_SelectionChanged" EnableRowVirtualization="True" AlternatingRowBackground="#F5F8FB">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Đề xuất" Binding="{Binding Action}" Width="109"/>
+                        <DataGridTextColumn Header="Tên" Binding="{Binding File.Name}" Width="132"/>
+                        <DataGridTextColumn Header="Đường dẫn" Binding="{Binding File.Path}" Width="*" MinWidth="160"/>
+                        <DataGridTextColumn Header="Dung lượng" Binding="{Binding Size}" SortMemberPath="File.Bytes" Width="91"/>
+                        <DataGridTextColumn Header="Sửa gần nhất" Binding="{Binding Modified}" SortMemberPath="File.ModifiedUtc" Width="118"/>
+                        <DataGridTextColumn Header="Ngày tạo" Binding="{Binding Created}" SortMemberPath="File.CreatedUtc" Width="118"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock x:Name="FileDetail" Grid.Row="3" MinHeight="40" Margin="0,6,0,0" Foreground="#536779" TextWrapping="Wrap"/>
+            </Grid>
+        </Grid>
+        <DockPanel Grid.Row="2" Margin="0,10,0,0">
+            <Button DockPanel.Dock="Right" Content="Đóng" IsCancel="True" Padding="11,6"/>
+            <Button x:Name="OpenQueueButton" DockPanel.Dock="Right" Content="Mở review" Click="OpenQueue_Click" Padding="11,6" Margin="0,0,5,0"/>
+            <WrapPanel>
+                <Button x:Name="VerifyButton" Content="Xác minh nhóm này" Click="VerifyGroup_Click" Padding="10,6" Margin="0,0,5,4"/>
+                <Button x:Name="KeepButton" Content="Giữ tệp đã chọn" Click="Keep_Click" Padding="10,6" Margin="0,0,5,4"/>
+                <Button x:Name="QueueSuggestionsButton" Content="Thêm đề xuất của nhóm vào review" Click="QueueSuggestions_Click"
+                        Background="#087E70" Foreground="White" Padding="10,6" Margin="0,0,5,4"/>
+                <Button x:Name="LocationButton" Content="Mở vị trí" Click="Location_Click" Padding="10,6" Margin="0,0,5,4"/>
+                <TextBlock x:Name="ActionStatus" VerticalAlignment="Center" Foreground="#536779" TextWrapping="Wrap"/>
+            </WrapPanel>
+        </DockPanel>
+    </Grid>
+</Window>

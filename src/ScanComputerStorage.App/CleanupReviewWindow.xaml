@@ -1,0 +1,39 @@
+<Window x:Class="ScanComputerStorage.App.CleanupReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Review trước khi dọn tệp" Width="1120" Height="610" MinWidth="700" MinHeight="390"
+        WindowStartupLocation="CenterOwner" Background="#F2F5F9" FontFamily="Segoe UI" FontSize="13" ShowInTaskbar="False">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,12">
+            <TextBlock Text="Review trước khi dọn tệp" FontSize="22" FontWeight="SemiBold" Foreground="#13283D"/>
+            <TextBlock x:Name="QueueSummary" Foreground="#536779" TextWrapping="Wrap"/>
+        </StackPanel>
+        <DataGrid x:Name="QueueGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                  SelectionMode="Extended" SelectionChanged="QueueGrid_SelectionChanged" HeadersVisibility="Column"
+                  GridLinesVisibility="Horizontal" AlternatingRowBackground="#F5F8FB" EnableRowVirtualization="True"
+                  AutomationProperties.Name="Danh sách chờ xác nhận">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Tệp" Binding="{Binding Candidate.File.Name}" Width="165"/>
+                <DataGridTextColumn Header="Dung lượng" Binding="{Binding Size}" SortMemberPath="Candidate.File.Bytes" Width="102"/>
+                <DataGridTextColumn Header="Đường dẫn sẽ chuyển" Binding="{Binding Candidate.File.Path}" Width="2*" MinWidth="160"/>
+                <DataGridTextColumn Header="Lý do" Binding="{Binding Candidate.Reason}" Width="155"/>
+                <DataGridTextColumn Header="Bản giữ lại" Binding="{Binding Candidate.RetainedCopy.Path}" Width="2*" MinWidth="135"/>
+                <DataGridTextColumn Header="Trạng thái" Binding="{Binding Status}" Width="125"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock x:Name="SelectedDetail" Grid.Row="2" MinHeight="42" Margin="0,6,0,0" Foreground="#536779" TextWrapping="Wrap"/>
+        <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False">
+            <Button DockPanel.Dock="Right" Content="Quay lại" IsCancel="True" Padding="13,7" Margin="6,0,0,0"/>
+            <Button x:Name="ConfirmButton" DockPanel.Dock="Right" Content="Xác nhận chuyển vào Thùng rác" Click="Confirm_Click"
+                    BorderBrush="#C48787" Background="#FFF1EF" Foreground="#992D2D" Padding="13,7"/>
+            <Button x:Name="RemoveButton" Content="Bỏ mục đã chọn khỏi review" Click="Remove_Click" Padding="13,7" Margin="0,0,6,0"/>
+            <Button x:Name="LocationButton" Content="Mở vị trí" Click="Location_Click" Padding="13,7"/>
+        </DockPanel>
+    </Grid>
+</Window>

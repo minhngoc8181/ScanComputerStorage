@@ -77,10 +77,11 @@
             </Setter>
         </Style>
         <HierarchicalDataTemplate DataType="{x:Type local:FolderNode}" ItemsSource="{Binding Children}">
-            <StackPanel Orientation="Horizontal" ToolTip="{Binding Folder.Path}">
+            <StackPanel Orientation="Horizontal" ToolTip="{Binding ToolTip}">
                 <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Foreground="#087E70" Margin="0,0,6,0"/>
                 <TextBlock Text="{Binding Folder.Name}" FontWeight="SemiBold"/>
                 <TextBlock Text="{Binding SizeLabel}" Foreground="{StaticResource Muted}" Margin="8,0,4,0"/>
+                <TextBlock Text="{Binding PreferredLabel}" Foreground="{StaticResource Accent}" FontWeight="SemiBold"/>
             </StackPanel>
         </HierarchicalDataTemplate>
         <Style x:Key="GridText" TargetType="TextBlock">
@@ -99,8 +100,13 @@
 
         <Border Background="#152C42" Padding="20,13">
             <DockPanel LastChildFill="True">
-                <Button DockPanel.Dock="Right" Content="Cài đặt ổ đĩa Windows" Click="WindowsStorage_Click"
-                        Background="#213E56" BorderBrush="#516B82" Foreground="#F1FAFF" Margin="0"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="PreferredFoldersButton" Content="Thư mục ưu tiên (0)" Click="PreferredFolders_Click"/>
+                    <Button Content="Cài đặt ổ đĩa Windows" Click="WindowsStorage_Click"
+                            Background="#213E56" BorderBrush="#516B82" Foreground="#F1FAFF"/>
+                    <Button x:Name="ReviewQueueButton" Content="Review (0)" Click="ReviewQueue_Click"
+                            Style="{StaticResource Primary}" MinWidth="100" Margin="0"/>
+                </StackPanel>
                 <StackPanel Orientation="Horizontal">
                     <Border Width="39" Height="39" CornerRadius="7" Background="#D4F3ED" Margin="0,0,11,0">
                         <TextBlock Text="&#xE7F1;" FontFamily="Segoe MDL2 Assets" FontSize="21"
@@ -269,6 +275,7 @@
                                 <Button x:Name="VerifyDuplicates" Content="Tìm và xác minh" Style="{StaticResource Primary}" Click="VerifyDuplicates_Click"/>
                                 <ComboBox x:Name="DuplicateGroups" MinWidth="180" DisplayMemberPath="Label" Margin="0,0,6,0"
                                           SelectionChanged="DuplicateGroups_Changed" AutomationProperties.Name="Nhóm tệp trùng"/>
+                                <Button x:Name="DuplicateDetailsButton" Content="Chi tiết và đề xuất…" Click="DuplicateDetails_Click"/>
                             </WrapPanel>
                             <TextBlock x:Name="DuplicateHint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,2"/>
                         </StackPanel>
@@ -296,8 +303,13 @@
                                     <DataGridTextColumn Header="Tên" Binding="{Binding Name}" ElementStyle="{StaticResource GridText}" Width="2*" MinWidth="120"/>
                                     <DataGridTextColumn Header="Dung lượng" Binding="{Binding SizeLabel}" SortMemberPath="Bytes"
                                                         ElementStyle="{StaticResource GridText}" Width="108"/>
-                                    <DataGridTextColumn x:Name="ModifiedColumn" Header="Sửa gần nhất" Binding="{Binding ModifiedLabel}" SortMemberPath="ModifiedUtc"
-                                                        ElementStyle="{StaticResource GridText}" Width="126"/>
+                                    <DataGridTextColumn Header="Sửa gần nhất" Binding="{Binding ModifiedLabel}" SortMemberPath="ModifiedUtc" Width="126">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource GridText}">
+                                                <Setter Property="ToolTip" Value="{Binding ModifiedSource}"/>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
                                     <DataGridTextColumn x:Name="AccessedColumn" Header="Mở theo Windows" Binding="{Binding AccessedLabel}" SortMemberPath="AccessedUtc"
                                                         ElementStyle="{StaticResource GridText}" Width="134"/>
                                     <DataGridTextColumn Header="Đường dẫn" Binding="{Binding Path}" ElementStyle="{StaticResource GridText}" Width="2*" MinWidth="130"/>
@@ -310,8 +322,8 @@
                         </Grid>
                         <Border Grid.Row="4" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="9,6">
                             <DockPanel>
-                                <Button x:Name="RecycleButton" DockPanel.Dock="Right" Style="{StaticResource Danger}" Content="Chuyển vào Thùng rác…"
-                                        Click="Recycle_Click" Margin="0"/>
+                                <Button x:Name="QueueFilesButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Thêm vào review"
+                                        Click="QueueFiles_Click" Margin="0"/>
                                 <WrapPanel VerticalAlignment="Center">
                                     <Button x:Name="OpenButton" Content="Mở" Click="Open_Click"/>
                                     <Button x:Name="RevealButton" Content="Vị trí" Click="Reveal_Click"/>

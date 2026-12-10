@@ -9,7 +9,7 @@ public sealed record ScannedFile(
     public bool IsOffline => (Attributes & FileSafety.UnavailableContent) != 0;
 }
 
-public sealed class ScannedFolder(string path, ScannedFolder? parent = null)
+public sealed class ScannedFolder(string path, ScannedFolder? parent = null, DateTime? modifiedUtc = null)
 {
     private readonly List<ScannedFolder> folders = [];
     private readonly List<ScannedFile> files = [];
@@ -23,6 +23,9 @@ public sealed class ScannedFolder(string path, ScannedFolder? parent = null)
     public long FileCount { get; private set; }
     public int FolderCount { get; private set; }
     public bool IsPartial { get; internal set; }
+    public DateTime? OwnModifiedUtc { get; private set; } = NormalizeTimestamp(modifiedUtc);
+    public DateTime? LatestModifiedUtc { get; private set; } = NormalizeTimestamp(modifiedUtc);
+    public string? LatestModifiedPath { get; private set; } = NormalizeTimestamp(modifiedUtc) is null ? null : path;
 
     internal void Add(ScannedFolder folder) => folders.Add(folder);
 
@@ -31,6 +34,7 @@ public sealed class ScannedFolder(string path, ScannedFolder? parent = null)
         files.Add(file);
         Bytes = checked(Bytes + file.Bytes);
         FileCount++;
+        IncludeTimestamp(file.ModifiedUtc, file.Path);
     }
 
     internal void Include(ScannedFolder child)
@@ -39,6 +43,7 @@ public sealed class ScannedFolder(string path, ScannedFolder? parent = null)
         FileCount += child.FileCount;
         FolderCount += 1 + child.FolderCount;
         IsPartial |= child.IsPartial;
+        IncludeTimestamp(child.LatestModifiedUtc, child.LatestModifiedPath);
     }
 
     public IEnumerable<ScannedFolder> DescendantsAndSelf()
@@ -53,7 +58,7 @@ public sealed class ScannedFolder(string path, ScannedFolder? parent = null)
         }
     }
 
-    internal void RemoveFiles(HashSet<string> paths)
+    internal bool RemoveDirectFiles(HashSet<string> paths, DateTime? currentWrite)
     {
         long removedBytes = 0;
         var removedCount = files.RemoveAll(file =>
@@ -68,7 +73,35 @@ public sealed class ScannedFolder(string path, ScannedFolder? parent = null)
             folder.Bytes -= removedBytes;
             folder.FileCount -= removedCount;
         }
+        if (NormalizeTimestamp(currentWrite) is not { } timestamp || OwnModifiedUtc == timestamp)
+            return removedCount > 0;
+        OwnModifiedUtc = timestamp;
+        return true;
     }
+
+    internal void RecalculateLatestWrite()
+    {
+        LatestModifiedUtc = OwnModifiedUtc;
+        LatestModifiedPath = OwnModifiedUtc is null ? null : Path;
+        foreach (var file in files)
+            IncludeTimestamp(file.ModifiedUtc, file.Path);
+        foreach (var folder in folders)
+            IncludeTimestamp(folder.LatestModifiedUtc, folder.LatestModifiedPath);
+    }
+
+    private void IncludeTimestamp(DateTime? timestamp, string? source)
+    {
+        if (NormalizeTimestamp(timestamp) is not { } valid)
+            return;
+        if (LatestModifiedUtc is null || valid > LatestModifiedUtc ||
+            (valid == LatestModifiedUtc && string.CompareOrdinal(source, LatestModifiedPath) < 0))
+        {
+            LatestModifiedUtc = valid;
+            LatestModifiedPath = source;
+        }
+    }
+
+    private static DateTime? NormalizeTimestamp(DateTime? timestamp) => timestamp is { Year: > 1601 } ? timestamp : null;
 }
 
 public sealed record StorageIssue(string Path, string Reason);
@@ -83,13 +116,27 @@ public sealed class StorageSnapshot(
     public int IssueCount { get; } = issueCount;
     public DateTime CapturedAtUtc { get; } = capturedAtUtc ?? DateTime.UtcNow;
 
-    public void RemoveFiles(IEnumerable<ScannedFile> files)
+    public void RemoveFiles(IEnumerable<ScannedFile> files, IReadOnlyDictionary<string, DateTime>? currentDirectoryWrites = null)
     {
         var byDirectory = files.ToLookup(file => System.IO.Path.GetDirectoryName(file.Path), StringComparer.Ordinal);
-        foreach (var folder in Root.DescendantsAndSelf())
+        var folders = Root.DescendantsAndSelf().ToArray();
+        var changed = new HashSet<ScannedFolder>();
+        foreach (var folder in folders)
         {
-            if (byDirectory.Contains(folder.Path))
-                folder.RemoveFiles(byDirectory[folder.Path].Select(file => file.Path).ToHashSet(StringComparer.Ordinal));
+            if (!byDirectory.Contains(folder.Path))
+                continue;
+            var currentWrite = currentDirectoryWrites?.GetValueOrDefault(folder.Path);
+            if (folder.RemoveDirectFiles(byDirectory[folder.Path].Select(file => file.Path).ToHashSet(StringComparer.Ordinal), currentWrite))
+            {
+                for (ScannedFolder? parent = folder; parent is not null && changed.Add(parent); parent = parent.Parent)
+                {
+                }
+            }
+        }
+        for (var index = folders.Length - 1; index >= 0; index--)
+        {
+            if (changed.Contains(folders[index]))
+                folders[index].RecalculateLatestWrite();
         }
     }
 }

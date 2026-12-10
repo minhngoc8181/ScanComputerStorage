@@ -17,7 +17,7 @@ public sealed class StorageScanner
         var rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         FileSafety.CheckDirectoryPath(rootPath);
 
-        var root = new ScannedFolder(rootPath);
+        var root = new ScannedFolder(rootPath, modifiedUtc: Directory.GetLastWriteTimeUtc(rootPath));
         var folders = new List<ScannedFolder> { root };
         var pending = new Stack<ScannedFolder>();
         pending.Push(root);
@@ -48,7 +48,7 @@ public sealed class StorageScanner
 
                         if (entry is DirectoryInfo)
                         {
-                            var child = new ScannedFolder(entry.FullName, folder);
+                            var child = new ScannedFolder(entry.FullName, folder, entry.LastWriteTimeUtc);
                             folder.Add(child);
                             folders.Add(child);
                             pending.Push(child);

@@ -6,19 +6,21 @@ namespace ScanComputerStorage.Core;
 
 public enum DuplicateMode { Sampled, Verified }
 
-public sealed record DuplicateGroup(IReadOnlyList<ScannedFile> Files, DuplicateMode Mode)
+public sealed record DuplicateGroup(IReadOnlyList<ScannedFile> Files, DuplicateMode Mode, string Fingerprint)
 {
     public long BytesPerFile => Files[0].Bytes;
     public long ExtraLogicalBytes => BytesPerFile * (Files.Count - 1);
 }
 
 public sealed record DuplicateProgress(string Stage, int Checked, int Candidates);
-public sealed record DuplicateResult(IReadOnlyList<DuplicateGroup> Groups, IReadOnlyList<StorageIssue> Issues, int IssueCount);
+public sealed record DuplicateResult(IReadOnlyList<DuplicateGroup> Groups, IReadOnlyList<StorageIssue> Issues,
+    int IssueCount, long SampledBytes, long FullHashedBytes);
 
 public sealed class DuplicateFinder
 {
     public const int SampleBytes = 64 * 1024;
     private const int BufferBytes = 256 * 1024;
+    private enum ReadPart { Whole, Head, InteriorAndTail }
 
     public DuplicateResult Find(
         IEnumerable<ScannedFile> files, DuplicateMode mode,
@@ -39,23 +41,36 @@ public sealed class DuplicateFinder
         var total = sizes.Sum(group => group.Count());
         var sampled = 0;
         var verified = 0;
+        long sampledBytes = 0;
+        long fullHashedBytes = 0;
         var timer = Stopwatch.StartNew();
         var buffer = ArrayPool<byte>.Shared.Rent(BufferBytes);
         try
         {
             foreach (var sameSize in sizes)
             {
-                var matchingSamples = CollectHashes(sameSize, true);
-                foreach (var matches in matchingSamples.Values.Where(group => group.Count > 1))
+                if (sameSize.Key <= 3L * SampleBytes)
                 {
-                    if (mode == DuplicateMode.Sampled)
-                    {
-                        AddGroup(matches);
-                        continue;
-                    }
+                    foreach (var (digest, matches) in CollectHashes(sameSize, ReadPart.Whole, isVerification: false).Where(pair => pair.Value.Count > 1))
+                        AddGroup(matches, digest);
+                    continue;
+                }
 
-                    foreach (var matchingContent in CollectHashes(matches, false).Values.Where(group => group.Count > 1))
-                        AddGroup(matchingContent);
+                foreach (var (head, candidates) in CollectHashes(sameSize, ReadPart.Head, isVerification: false).Where(pair => pair.Value.Count > 1))
+                {
+                    foreach (var (sample, matches) in CollectHashes(candidates, ReadPart.InteriorAndTail,
+                        isVerification: false, followUpTotal: candidates.Count)
+                        .Where(pair => pair.Value.Count > 1))
+                    {
+                        if (mode == DuplicateMode.Sampled)
+                        {
+                            AddGroup(matches, head + " / " + sample);
+                            continue;
+                        }
+                        foreach (var (digest, matchingContent) in CollectHashes(matches, ReadPart.Whole, isVerification: true)
+                            .Where(pair => pair.Value.Count > 1))
+                            AddGroup(matchingContent, digest);
+                    }
                 }
             }
         }
@@ -65,17 +80,24 @@ public sealed class DuplicateFinder
         }
 
         return new DuplicateResult(results.OrderByDescending(group => group.ExtraLogicalBytes)
-            .ThenBy(group => group.Files[0].Path, StringComparer.OrdinalIgnoreCase).ToArray(), issues, issueCount);
+            .ThenBy(group => group.Files[0].Path, StringComparer.OrdinalIgnoreCase).ToArray(),
+            issues, issueCount, sampledBytes, fullHashedBytes);
 
-        Dictionary<string, List<ScannedFile>> CollectHashes(IEnumerable<ScannedFile> candidates, bool sampleOnly)
+        Dictionary<string, List<ScannedFile>> CollectHashes(IEnumerable<ScannedFile> candidates, ReadPart part,
+            bool isVerification, int? followUpTotal = null)
         {
             var hashes = new Dictionary<string, List<ScannedFile>>(StringComparer.Ordinal);
+            var checkedInFollowUp = 0;
             foreach (var file in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var hash = Hash(file, sampleOnly, buffer, cancellationToken);
+                    var hash = Hash(file, part, buffer, cancellationToken);
+                    if (isVerification)
+                        fullHashedBytes += file.Bytes;
+                    else
+                        sampledBytes += part switch { ReadPart.Head => SampleBytes, ReadPart.InteriorAndTail => 2L * SampleBytes, _ => file.Bytes };
                     if (!hashes.TryGetValue(hash, out var matching))
                         hashes.Add(hash, matching = []);
                     matching.Add(file);
@@ -87,27 +109,31 @@ public sealed class DuplicateFinder
                         issues.Add(new StorageIssue(file.Path, ex.Message));
                 }
 
-                var checkedCount = sampleOnly ? ++sampled : ++verified;
+                var checkedCount = isVerification ? ++verified : part == ReadPart.InteriorAndTail ? ++checkedInFollowUp : ++sampled;
                 if (timer.ElapsedMilliseconds >= 150)
                 {
-                    progress?.Report(new DuplicateProgress(sampleOnly ? "Đọc mẫu" : "Đọc toàn bộ", checkedCount, total));
+                    var stage = isVerification ? "Đọc toàn bộ" : part == ReadPart.InteriorAndTail ? "Đọc giữa và cuối" : "Đọc mẫu đầu";
+                    progress?.Report(new DuplicateProgress(stage, checkedCount, followUpTotal ?? total));
                     timer.Restart();
                 }
             }
             return hashes;
         }
 
-        void AddGroup(List<ScannedFile> matches) => results.Add(new DuplicateGroup(
-            matches.OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray(), mode));
+        void AddGroup(List<ScannedFile> matches, string fingerprint) => results.Add(new DuplicateGroup(
+            matches.OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray(), mode, fingerprint));
     }
 
-    private static string Hash(ScannedFile file, bool sampleOnly, byte[] buffer, CancellationToken cancellationToken)
+    private static string Hash(ScannedFile file, ReadPart part, byte[] buffer, CancellationToken cancellationToken)
     {
-        using var stream = OpenForRead(file, sampleOnly ? FileOptions.RandomAccess : FileOptions.SequentialScan);
+        using var stream = OpenForRead(file, part == ReadPart.InteriorAndTail ? FileOptions.RandomAccess : FileOptions.SequentialScan);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        if (sampleOnly && file.Bytes > 3L * SampleBytes)
+        if (part == ReadPart.Head)
         {
             AppendSample(0);
+        }
+        else if (part == ReadPart.InteriorAndTail)
+        {
             AppendSample((file.Bytes - SampleBytes) / 2);
             AppendSample(file.Bytes - SampleBytes);
         }

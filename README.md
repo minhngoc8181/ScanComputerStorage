@@ -13,7 +13,8 @@ dotnet run --project src/ScanComputerStorage.App
 1. Chọn ổ hoặc thư mục rồi bấm **Quét**. Bắt đầu từ nơi lưu dữ liệu cá nhân để dễ review.
 2. Chọn **Explorer**, **Tệp lớn ít dùng**, **Thư mục lớn** hoặc **Tệp trùng**. Phạm vi là thư mục được chọn trong cây.
 3. Dùng **Xuất JSON** để lưu toàn bộ kết quả. **Nhập JSON** mở lại kết quả đã lưu. **Xuất CSV** ghi bảng đang xem.
-4. Chọn các tệp cần dọn, bấm **Chuyển vào Thùng rác…** và xem lại danh sách đã được đối chiếu với ổ đĩa.
+4. Chọn tệp và bấm **Thêm vào review**, hoặc thêm đề xuất từ cửa sổ **Chi tiết và đề xuất** của tệp trùng.
+5. Mở **Review**, bỏ các mục muốn giữ, rồi bấm **Xác nhận chuyển vào Thùng rác** khi đã xem xong danh sách.
 
 ## Phát triển
 

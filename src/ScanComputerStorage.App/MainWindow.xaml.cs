@@ -13,6 +13,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer filterTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private readonly SemaphoreSlim reviewGate = new(1);
     private readonly Dictionary<ReviewView, FilterFields> filters = [];
+    private readonly CleanupQueue cleanupQueue = new();
+    private readonly PreferredFolderSettings preferredSettings;
+    private readonly Dictionary<string, string> cleanupFailures = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? operation;
     private CancellationTokenSource? reviewCancellation;
     private StorageSnapshot? snapshot;
@@ -26,15 +29,22 @@ public partial class MainWindow : Window
     private bool updatingReview;
     private bool imported;
     private bool editedSnapshot;
+    private string? preferredLoadError;
     private (bool Enabled, long Min, long Max)? treeBounds;
 
-    public MainWindow()
+    public MainWindow() : this(PreferredFolderSettings.LocalPath)
     {
+    }
+
+    internal MainWindow(string settingsPath)
+    {
+        preferredSettings = new PreferredFolderSettings(settingsPath);
         InitializeComponent();
         PathBox.Text = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         filterTimer.Tick += FilterTimer_Tick;
         filters[ReviewView.LargeFiles] = new FilterFields("", "100", "", "", "180", 2, true);
         ready = true;
+        ReloadPreferredFolders();
         UpdateControls();
     }
 
@@ -82,7 +92,7 @@ public partial class MainWindow : Window
         RecursiveBox.Visibility = view == ReviewView.Explorer ? Visibility.Visible : Visibility.Collapsed;
         ExtensionFilter.Visibility = AgeFilter.Visibility = DateFilter.Visibility = folderView
             ? Visibility.Hidden : Visibility.Visible;
-        ModifiedColumn.Visibility = AccessedColumn.Visibility = folderView ? Visibility.Collapsed : Visibility.Visible;
+        AccessedColumn.Visibility = folderView ? Visibility.Collapsed : Visibility.Visible;
         if (!duplicateView)
             ApplyFields(filters.GetValueOrDefault(view, FilterFields.Empty));
         settingControls = false;
@@ -186,6 +196,7 @@ public partial class MainWindow : Window
         var target = scope;
         var root = snapshot.Root;
         var activeView = view;
+        var preferred = cleanupQueue.PreferredFolders;
         var bounds = TreeFilterBox.IsChecked == true ? (true, minimum, maximum) : (false, 0L, long.MaxValue);
         var rebuild = treeBounds != bounds;
         var cancellation = new CancellationTokenSource();
@@ -200,7 +211,7 @@ public partial class MainWindow : Window
                     var visible = rebuild && bounds.Item1
                         ? FilterTree(root, target, filter, cancellation.Token)
                         : null;
-                    var rows = BuildRows(target, activeView, filter, fields.Recursive, cancellation.Token);
+                    var rows = BuildRows(target, activeView, filter, fields.Recursive, preferred, cancellation.Token);
                     return (visible, rows);
                 }
                 finally
@@ -250,7 +261,7 @@ public partial class MainWindow : Window
     }
 
     private static ReviewRow[] BuildRows(ScannedFolder folder, ReviewView activeView, ReviewFilter filter,
-        bool recursive, CancellationToken token)
+        bool recursive, PreferredFolders preferred, CancellationToken token)
     {
         var rows = new List<ReviewRow>();
         if (activeView is ReviewView.Explorer or ReviewView.LargeFolders)
@@ -260,7 +271,7 @@ public partial class MainWindow : Window
             {
                 token.ThrowIfCancellationRequested();
                 if (filter.MatchesSize(item.Bytes) && item.Path.Contains(filter.Search, StringComparison.OrdinalIgnoreCase))
-                    rows.Add(new ReviewRow(item, null));
+                    rows.Add(new ReviewRow(item, null, preferred));
             }
         }
         if (activeView != ReviewView.LargeFolders)
@@ -273,7 +284,7 @@ public partial class MainWindow : Window
                 {
                     token.ThrowIfCancellationRequested();
                     if (filter.Includes(file))
-                        rows.Add(new ReviewRow(null, file));
+                        rows.Add(new ReviewRow(null, file, preferred));
                 }
             }
         }
@@ -298,7 +309,7 @@ public partial class MainWindow : Window
         if (snapshot is null)
             return;
         replacingTree = true;
-        rootNode = new FolderNode(snapshot.Root, visible) { IsExpanded = true };
+        rootNode = new FolderNode(snapshot.Root, visible, cleanupQueue.PreferredFolders) { IsExpanded = true };
         FolderTree.ItemsSource = new[] { rootNode };
         SetTreeSelection(scope ?? snapshot.Root);
         replacingTree = false;
@@ -372,12 +383,16 @@ public partial class MainWindow : Window
     private ScannedFile[] SelectedFiles() => ReviewGrid.SelectedItems.OfType<ReviewRow>()
         .Select(row => row.File).OfType<ScannedFile>().ToArray();
 
+    private bool IsQueueable(ScannedFile file) =>
+        !cleanupQueue.PreferredFolders.Contains(file.Path) && !FileSafety.IsProtected(file);
+
     private ScannedFile? RetainedCopy(IReadOnlyList<ScannedFile> selected)
     {
         if (DuplicateGroups.SelectedItem is not GroupChoice { Group: { Mode: DuplicateMode.Verified } group })
             return null;
         var paths = selected.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return group.Files.FirstOrDefault(file => !paths.Contains(file.Path));
+        return group.Files.Where(file => !paths.Contains(file.Path) && !cleanupQueue.Contains(file.Path))
+            .OrderBy(file => cleanupQueue.PreferredFolders.Rank(file.Path)).FirstOrDefault();
     }
 
     private void UpdateControls()
@@ -390,6 +405,13 @@ public partial class MainWindow : Window
         FileFilters.IsEnabled = FolderTree.IsEnabled = DuplicateMinimum.IsEnabled = idle;
         ExplorerView.IsEnabled = LargeFilesView.IsEnabled = LargeFoldersView.IsEnabled = DuplicatesView.IsEnabled = idle;
         DuplicateGroups.IsEnabled = idle && DuplicateGroups.Items.Count > 0;
+        DuplicateDetailsButton.IsEnabled = idle && duplicates?.Groups.Count > 0;
+        ReviewQueueButton.IsEnabled = idle;
+        ReviewQueueButton.Content = $"Review ({cleanupQueue.Items.Count:N0})";
+        PreferredFoldersButton.IsEnabled = idle;
+        PreferredFoldersButton.Content = preferredLoadError is null
+            ? $"Thư mục ưu tiên ({cleanupQueue.PreferredFolders.Paths.Count:N0})" : "Thư mục ưu tiên (!)";
+        PreferredFoldersButton.ToolTip = preferredLoadError ?? "Chọn các thư mục cần giữ khi dọn.";
         CancelButton.IsEnabled = !idle && operation?.IsCancellationRequested == false;
         BusyBar.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
         ExportJsonButton.IsEnabled = RootButton.IsEnabled = idle && hasSnapshot;
@@ -404,13 +426,14 @@ public partial class MainWindow : Window
             (scope.IsPartial ? " *" : "") + (imported ? $"   ·   JSON {ReviewText.Date(snapshot!.CapturedAtUtc)}" : "");
 
         var files = SelectedFiles();
+        var queueable = files.Where(IsQueueable).ToArray();
         var oneRow = ReviewGrid.SelectedItems.Count == 1;
         OpenButton.IsEnabled = RevealButton.IsEnabled = idle && oneRow;
         RescanFolderButton.IsEnabled = idle && scope is not null;
-        RecycleButton.IsEnabled = idle && !updatingReview && files.Length > 0 && files.Length == ReviewGrid.SelectedItems.Count &&
-            (view != ReviewView.Duplicates || RetainedCopy(files) is not null);
-        RecycleButton.ToolTip = view == ReviewView.Duplicates
-            ? "Cần xác minh toàn bộ nhóm và chừa lại ít nhất một bản." : "Chọn từng tệp để xem lại trước khi chuyển.";
+        QueueFilesButton.IsEnabled = idle && !updatingReview && queueable.Length > 0 && files.Length == ReviewGrid.SelectedItems.Count &&
+            (view != ReviewView.Duplicates || RetainedCopy(queueable) is not null);
+        QueueFilesButton.ToolTip = view == ReviewView.Duplicates
+            ? "Cần xác minh toàn bộ nhóm và chừa lại ít nhất một bản." : "Thêm tệp vào danh sách chờ xác nhận.";
         SelectionText.Text = files.Length > 0
             ? $"{files.Length:N0} tệp đã chọn · {ReviewText.Size(files.Sum(file => file.Bytes))}"
             : $"{ReviewGrid.Items.Count:N0} mục";
